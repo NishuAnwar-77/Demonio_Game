@@ -1,0 +1,500 @@
+class_name LevelBuilder
+extends RefCounted
+## Builds a level Dictionary (see Levels) into a live node tree under `parent`.
+
+const PLAYER_SCENE := preload("res://scenes/player.tscn")
+const CUSTOM_PLAYER_SCRIPT := preload("res://scripts/custom_player.gd")
+const COLLAPSE_SCRIPT := preload("res://scripts/traps/collapsing_floor.gd")
+const BLOCK_SCRIPT := preload("res://scripts/traps/falling_block.gd")
+const SPIKES_SCRIPT := preload("res://scripts/traps/rising_spikes.gd")
+const HAZARD_SCRIPT := preload("res://scripts/hazard.gd")
+const DOOR_SCRIPT := preload("res://scripts/exit_door.gd")
+const MOVING_SCRIPT := preload("res://scripts/moving_platform.gd")
+
+const DOOR_TEXTURE := "res://assets/generated/cozy_blue_grey_door.png"
+const COZY_DOOR_TEXTURE: Texture2D = preload("res://assets/generated/cozy_blue_grey_door.png")
+
+const GROUND_COLOR := Color(0.215686, 0.235294, 0.278431, 1)
+const WALL_COLOR := Color(0.145098, 0.160784, 0.196078, 1)
+const BLOCK_COLOR := Color(0.290196, 0.309804, 0.349020, 1)
+const SPIKE_COLOR := Color(0.85098, 0.870588, 0.913725, 1)
+const DOOR_COLOR := Color(0.329412, 0.231373, 0.113725, 1)
+const DOOR_INNER_COLOR := Color(0.529412, 0.384314, 0.192157, 1)
+const LEGACY_DOOR_SCRIPT: Script = preload("res://scripts/exit_door.gd")
+
+const FLOOR_TOP := 600.0
+const CUSTOM_PLATFORM_SCRIPT := preload("res://scripts/custom_platform.gd")
+const FLOOR_TRIGGER_SCRIPT := preload("res://scripts/traps/floor_trigger.gd")
+const CUSTOM_DOOR_SCRIPT := preload("res://scripts/custom_exit_door.gd")
+const REVERSE_BLOCKS_SCRIPT := preload("res://scripts/traps/reverse_blocks_controller.gd")
+const FLOATING_PLATFORM_SCRIPT := preload("res://scripts/floating_platform.gd")
+const BALL_TRAP_SCRIPT := preload("res://scripts/traps/ball_trap_controller.gd")
+const BALL_PLAYER_SCRIPT := preload("res://scripts/ball_trap_player.gd")
+const EXPLOSIVE_CHASE_PLAYER_SCRIPT := preload("res://scripts/explosive_chase_player.gd")
+const EXPLOSIVE_CHASE_SCRIPT := preload("res://scripts/traps/explosive_chase_controller.gd")
+const MOVING_THIRD_SPIKE_SCRIPT := preload("res://scripts/traps/moving_third_spike_controller.gd")
+const BROKEN_STAIRWAY_SCRIPT := preload("res://scripts/traps/broken_stairway_controller.gd")
+const TRAMPOLINE_TROUBLE_SCRIPT := preload("res://scripts/traps/trampoline_controller.gd")
+const CEILING_SURPRISE_SCRIPT := preload("res://scripts/traps/ceiling_surprise_controller.gd")
+const FALLING_FROM_ABOVE_SCRIPT := preload("res://scripts/traps/falling_from_above_controller.gd")
+const BROKEN_STAIRWAY_PLAYER_SCRIPT := preload("res://scripts/broken_stairway_player.gd")
+const TRAMPOLINE_PANIC_PLAYER_SCRIPT := preload("res://scripts/trampoline_panic_player.gd")
+
+
+static func build(data: Dictionary, parent: Node, index: int = 0) -> Dictionary:
+	var theme: Dictionary = Levels.theme(index)
+	var custom_style: bool = bool(data.get("custom_platform_style", false))
+	var custom_player_script: Script = load(String(data.custom_player_script)) if data.has("custom_player_script") else null
+	if bool(data.get("ball_trap", false)):
+		custom_player_script = BALL_PLAYER_SCRIPT
+	var floor_col: Color = theme.floor
+	var wall_col: Color = theme.wall
+	var block_col: Color = theme.block
+	var spike_col: Color = theme.spike
+
+
+	# Static frame: ceiling and two side walls.
+	if not bool(data.get("skip_level_frame", false)): 
+		_add_block(parent, Vector2(640, 15), Vector2(1300, 30), wall_col)
+		_add_block(parent, Vector2(-15, 360), Vector2(30, 720), wall_col)
+		_add_block(parent, Vector2(1295, 360), Vector2(30, 720), wall_col)
+
+	# Solid ground.
+	var floors: Array = data.get("floors", [])
+	parent.set_meta("floating_platform_style", bool(data.get("floating_platform_style", false)))
+	for r: Rect2 in floors:
+		var floor_center: Vector2 = r.position + r.size * 0.5
+		if custom_style:
+			var custom_floor: StaticBody2D = _add_custom_platform(parent, floor_center, r.size, false)
+			if data.has("level_floor_color"):  
+				custom_floor.set("body_color", Color(data.level_floor_color))
+				custom_floor.set("top_color", Color(data.get("level_floor_top_color", Color.WHITE)))
+				custom_floor.set("edge_color", Color("#425764"))
+		else:
+			_add_block(parent, floor_center, r.size, floor_col)
+
+	var floating_decor: bool = bool(data.get("floating_platform_style", false))
+
+	# Floating platforms the panda can climb. Some levels make them drift.
+	var platforms: Array = data.get("platforms", [])
+	var motion: Dictionary = data.get("platform_motion_override", Levels.platform_motion(index))
+	var p: int = 0
+	for r: Rect2 in platforms:
+		var centre: Vector2 = r.position + r.size * 0.5
+		if floating_decor:
+			_add_floating_platform(parent, centre, r.size, float(p) * 0.9)
+		elif motion.is_empty():
+			_add_block(parent, centre, r.size, floor_col)
+		else:
+			_add_moving_block(parent, centre, r.size, floor_col, motion, float(p) * 0.9)
+		p += 1
+
+	# Special ball path and hidden trap floor for Level 5.
+	if bool(data.get("ball_trap", false)):
+		var ball_trap: Node2D = BALL_TRAP_SCRIPT.new()
+		ball_trap.name = "BallTrapController"
+		parent.add_child(ball_trap)
+		ball_trap.set("hint_label", parent.get_tree().current_scene.get_node_or_null("HUD/HintLabel"))
+
+	# Level 6 custom obstacle layout and explosive-ball chase.
+	if bool(data.get("explosive_chase", false)): 
+		for obstacle_data: Dictionary in data.get("obstacles", []):
+			var obstacle_position: Vector2 = Vector2(obstacle_data["position"])
+			var obstacle_size: Vector2 = Vector2(obstacle_data["size"])
+			var obstacle_body: StaticBody2D = _add_custom_platform(parent, obstacle_position, obstacle_size, false)
+			obstacle_body.set("body_color", Color("#617D8C"))
+			obstacle_body.set("top_color", Color("#B8C8D0"))
+			obstacle_body.set("edge_color", Color("#425764"))
+		var explosive_controller: Node2D = EXPLOSIVE_CHASE_SCRIPT.new()
+		explosive_controller.name = "ExplosiveChaseController"
+		explosive_controller.set("platform_surface_y", float(data.get("explosive_ball_surface_y", FLOOR_TOP - 105.0)))
+		parent.add_child(explosive_controller)
+		explosive_controller.set("player", parent.get_node_or_null("Player"))
+		explosive_controller.set("message_label", parent.get_tree().current_scene.get_node_or_null("HUD/HintLabel"))
+
+	# Level 7 custom moving-third-spike hazard controller.
+	if bool(data.get("moving_third_spike", false)):
+		var moving_spike_controller: MovingThirdSpikeController = MOVING_THIRD_SPIKE_SCRIPT.new()
+		moving_spike_controller.name = "MovingThirdSpikeController"
+		moving_spike_controller.set("floor_top", float(data.get("spike_floor_top", FLOOR_TOP)))
+		parent.add_child(moving_spike_controller)
+
+	# Level 8 broken stairway geometry and moving platforms.
+	if bool(data.get("broken_stairway", false)):
+		var stairway_controller: BrokenStairwayController = BROKEN_STAIRWAY_SCRIPT.new()
+		stairway_controller.name = "BrokenStairwayController"
+		stairway_controller.floor_top = float(data.get("stairs_floor_top", 560.0))
+		parent.add_child(stairway_controller)
+
+	# Level 9 custom trampoline platforms and falling blocks.
+	if bool(data.get("falling_block_panic", false)):
+		var falling_controller: FallingFromAboveController = FALLING_FROM_ABOVE_SCRIPT.new()
+		falling_controller.name = "FallingFromAboveController"
+		parent.add_child(falling_controller)
+
+	# Level 10 trampoline panic: spikes, bounce pads, and triggered ceiling traps.
+	if bool(data.get("trampoline_panic", false)):
+		parent.set_meta("skip_default_kill_zone", true)
+		var panic_controller: CeilingSurpriseController = CEILING_SURPRISE_SCRIPT.new()
+		panic_controller.name = "TrampolinePanicController"
+		parent.add_child(panic_controller)
+
+
+	# Traps.
+	var custom_trap_floor: StaticBody2D = null
+	if bool(data.get("reverse_blocks", false)):
+		var reverse_blocks: Node2D = REVERSE_BLOCKS_SCRIPT.new()
+		reverse_blocks.name = "ReverseBlocksController"
+		parent.add_child(reverse_blocks)
+
+	for trap_data: Dictionary in data.traps:
+		if custom_style and bool(trap_data.get("contact", false)): 
+			custom_trap_floor = _add_custom_platform(parent, trap_data.rect.position + trap_data.rect.size * 0.5, trap_data.rect.size, true)
+		else:
+			_make_trap(parent, trap_data, floor_col, block_col, spike_col)
+		if custom_style and bool(trap_data.get("contact", false)):
+			var trigger_area: Area2D = Area2D.new()
+			trigger_area.set_script(FLOOR_TRIGGER_SCRIPT)
+			trigger_area.position = trap_data.trigger_position
+			trigger_area.set("trigger_size", trap_data.trigger_size)
+			trigger_area.set("target_floor", custom_trap_floor)
+			trigger_area.collision_layer = 0
+			trigger_area.collision_mask = 1
+			parent.add_child(trigger_area)
+
+	_add_kill_zone(parent)
+
+	var door_pos: Vector2 = data.door
+	var door_script: Script = CUSTOM_DOOR_SCRIPT
+	var door_floor_top: float = FLOOR_TOP
+	if bool(data.get("broken_stairway", false)):
+		door_floor_top = 178.0
+	elif bool(data.get("explosive_chase", false)): 
+		door_floor_top = 570.0
+	elif bool(data.get("falling_block_panic", false)):
+		door_floor_top = 388.0
+	elif bool(data.get("trampoline_panic", false)):
+		door_floor_top = 600.0
+	else:
+		var matching_floor: bool = false
+		for floor_rect: Rect2 in data.get("floors", []):
+			if door_pos.x >= floor_rect.position.x and door_pos.x <= floor_rect.end.x:
+				if not matching_floor or floor_rect.position.y < door_floor_top:
+					door_floor_top = floor_rect.position.y
+				matching_floor = true
+	if bool(data.get("falling_block_panic", false)):
+		door_pos = Vector2(1170.0, 316.0)
+	else:
+		door_pos.y = door_floor_top - 72.0
+	var door: Area2D = _make_door(parent, door_pos, Levels.door_tint(index), door_script, door_floor_top)
+
+
+	var player: Player = PLAYER_SCENE.instantiate()
+	if bool(data.get("trampoline_panic", false)):
+		player.set_script(TRAMPOLINE_PANIC_PLAYER_SCRIPT)
+	elif bool(data.get("explosive_chase", false)): 
+		player.set_script(EXPLOSIVE_CHASE_PLAYER_SCRIPT)
+	elif custom_player_script != null:
+		player.set_script(custom_player_script)
+		if player.has_method("setup_for_custom_level"):
+			player.call("setup_for_custom_level")
+	player.position = data.spawn
+	if bool(data.get("broken_stairway", false)):
+		player.set_script(BROKEN_STAIRWAY_PLAYER_SCRIPT)
+	if bool(data.get("ball_trap", false)):
+		player.velocity = Vector2.ZERO
+	parent.add_child(player)
+	if bool(data.get("falling_block_panic", false)):
+		var falling_controller: FallingFromAboveController = parent.get_node("FallingFromAboveController") as FallingFromAboveController
+		falling_controller.player = player
+		falling_controller.hint_label = parent.get_tree().current_scene.get_node_or_null("HUD/HintLabel") as Label
+	if bool(data.get("trampoline_panic", false)):
+		var panic_controller: CeilingSurpriseController = parent.get_node("TrampolinePanicController") as CeilingSurpriseController
+		panic_controller.player = player
+		panic_controller.hint_label = parent.get_tree().current_scene.get_node_or_null("HUD/HintLabel") as Label
+	if bool(data.get("moving_third_spike", false)): 
+		var moving_spike_controller: MovingThirdSpikeController = parent.get_node("MovingThirdSpikeController") as MovingThirdSpikeController
+		moving_spike_controller.player = player
+		moving_spike_controller.floor_top = float(data.get("spike_floor_top", FLOOR_TOP))
+	if bool(data.get("falling_block_panic", false)):
+		var falling_controller: FallingFromAboveController = parent.get_node("FallingFromAboveController") as FallingFromAboveController
+		falling_controller.door = door
+	if bool(data.get("broken_stairway", false)):
+		var stairway_controller: BrokenStairwayController = parent.get_node("BrokenStairwayController") as BrokenStairwayController
+		stairway_controller.player = player
+		stairway_controller.floor_top = float(data.get("stairs_floor_top", FLOOR_TOP))
+		var broken_door: Node2D = parent.get_node_or_null("Door") as Node2D
+		if broken_door != null:
+			broken_door.position = Vector2(1130.0, 83.0)
+			broken_door.z_index = 1
+	if bool(data.get("explosive_chase", false)): 
+		var chase_controller: Node = parent.get_node("ExplosiveChaseController")
+		chase_controller.set("player", player)
+		chase_controller.set("message_label", parent.get_tree().current_scene.get_node_or_null("HUD/HintLabel"))
+		var hint_label: Label = parent.get_tree().current_scene.get_node_or_null("HUD/HintLabel") as Label
+		var title_label: Label = parent.get_tree().current_scene.get_node_or_null("HUD/LevelLabel") as Label
+		if hint_label != null:
+			hint_label.position = Vector2(365.0, 100.0)
+			hint_label.size = Vector2(550.0, 50.0)
+			hint_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+			hint_label.add_theme_font_size_override("font_size", 24)
+		if title_label != null:
+			title_label.position = Vector2(25.0, 18.0)
+			title_label.add_theme_font_size_override("font_size", 25)
+		var controls_label: Label = Label.new()
+		controls_label.name = "ExplosiveChaseControls"
+		controls_label.position = Vector2(410.0, 675.0)
+		controls_label.text = "A / D = MOVE     SPACE = JUMP     R = RETRY"
+		controls_label.add_theme_font_size_override("font_size", 16)
+		controls_label.add_theme_color_override("font_color", Color("#D7E5EC"))
+		var hud_layer: CanvasLayer = parent.get_tree().current_scene.get_node_or_null("HUD") as CanvasLayer
+		if hud_layer != null:
+			hud_layer.add_child(controls_label)
+
+	if bool(data.get("reverse_blocks", false)):
+		var controller: Node = parent.get_node("ReverseBlocksController")
+		controller.set("player", player)
+		controller.set("hud_hint", parent.get_tree().current_scene.get_node_or_null("HUD/HintLabel"))
+
+	return {"player": player, "door": door}
+
+
+static func load_texture(path: String) -> Texture2D:
+	if ResourceLoader.exists(path):
+		return load(path)
+	if FileAccess.file_exists(path):
+		# Fallback while the editor hasn't imported the image yet.
+		var img := Image.load_from_file(ProjectSettings.globalize_path(path))
+		if img != null:
+			return ImageTexture.create_from_image(img)
+	return null
+
+
+static func _add_decorative_strip(parent: Node, centre: Vector2, size: Vector2, color: Color, top_color: Color) -> void:
+	var strip: Polygon2D = Polygon2D.new()
+	strip.position = centre
+	strip.polygon = _rect_points(size)
+	strip.color = color
+	strip.z_index = -1
+	parent.add_child(strip)
+	var top: Polygon2D = Polygon2D.new()
+	top.position = Vector2(centre.x, centre.y - size.y * 0.5 + 3.0)
+	top.polygon = _rect_points(Vector2(size.x, 6.0))
+	top.color = top_color
+	top.z_index = -1
+	parent.add_child(top)
+
+
+static func _add_floating_platform(parent: Node, centre: Vector2, size: Vector2, phase: float) -> void:
+	var body: AnimatableBody2D = FLOATING_PLATFORM_SCRIPT.new()
+	body.position = centre
+	body.collision_layer = 1
+	body.collision_mask = 0
+	body.call("setup", size, 50.0, 1.25, phase)
+	parent.add_child(body)
+
+
+static func _add_moving_block(parent: Node, centre: Vector2, size: Vector2, color: Color, motion: Dictionary, phase: float) -> void:
+	var body := AnimatableBody2D.new()
+	body.set_script(MOVING_SCRIPT)
+	body.position = centre
+	body.z_index = 0
+	body.collision_layer = 1
+	body.collision_mask = 0
+	var axis: Vector2 = Vector2(0, 1) if String(motion.get("axis", "y")) == "y" else Vector2(1, 0)
+	body.call("setup", float(motion.get("amplitude", 10.0)), float(motion.get("speed", 1.3)), axis, phase)
+	body.add_child(_shape(size))
+	body.add_child(_polygon(size, color))
+	parent.add_child(body)
+
+
+static func _add_custom_platform(parent: Node, centre: Vector2, size: Vector2, is_trap: bool) -> StaticBody2D:
+	var platform: StaticBody2D = StaticBody2D.new()
+	platform.set_script(CUSTOM_PLATFORM_SCRIPT)
+	platform.position = centre
+	platform.collision_layer = 1
+	platform.collision_mask = 0
+	platform.set("platform_size", size)
+	platform.set("is_trap", is_trap)
+	if bool(parent.get_meta("floating_platform_style", false)):
+		platform.set("body_color", Color("#6B8596"))
+		platform.set("top_color", Color("#C7D3DA"))
+		platform.set("edge_color", Color("#425764"))
+	parent.add_child(platform)
+	return platform
+
+
+static func _add_block(parent: Node, center: Vector2, size: Vector2, color: Color, z: int = 0) -> void:
+	var body := StaticBody2D.new()
+	body.position = center
+	body.z_index = z
+	body.collision_layer = 1
+	body.collision_mask = 0
+	body.add_child(_shape(size))
+	var poly := Polygon2D.new()
+	poly.polygon = _rect_points(size)
+	poly.color = color
+	body.add_child(poly)
+	parent.add_child(body)
+
+
+static func _make_trap(parent: Node, t: Dictionary, floor_col: Color, block_col: Color, spike_col: Color) -> void:
+	match String(t.get("type", "")):
+		"collapse":
+			if bool(t.get("contact", false)):
+				return
+			if bool(t.get("contact", false)):
+				return
+			var r: Rect2 = t.rect
+			var falling: StaticBody2D = StaticBody2D.new()
+			if bool(t.get("contact", false)):
+				falling.set_script(preload("res://scripts/traps/trap_floor.gd"))
+				falling.set("platform_size", r.size)
+			else:
+				falling.set_script(COLLAPSE_SCRIPT)
+				falling.add_child(_shape(r.size))
+				falling.add_child(_polygon(r.size, floor_col))
+			falling.position = r.position + r.size * 0.5
+			falling.collision_layer = 1
+			falling.collision_mask = 0
+			falling.set("trigger_x", float(t.get("trigger", 0.0)))
+			parent.add_child(falling)
+			if bool(t.get("contact", false)):
+				var trigger_area: Area2D = Area2D.new()
+				trigger_area.position = Vector2(t.trigger_position)
+				trigger_area.collision_layer = 0
+				trigger_area.collision_mask = 1
+				trigger_area.set_script(preload("res://scripts/traps/floor_trigger.gd"))
+				trigger_area.set("trigger_size", Vector2(t.trigger_size))
+				trigger_area.set("target_floor", falling)
+				parent.add_child(trigger_area)
+		"block":
+			var w: float = float(t.w)
+			var h: float = float(t.h)
+			var surface: float = float(t.get("y", FLOOR_TOP))
+			var drop := StaticBody2D.new()
+			drop.set_script(BLOCK_SCRIPT)
+			drop.position = Vector2(float(t.x) + w * 0.5, -h * 0.5 - 40.0)
+			drop.collision_layer = 1
+			drop.collision_mask = 0
+			drop.set("trigger_x", float(t.trigger))
+			drop.set("drop_distance", surface + 40.0)
+			drop.add_child(_shape(Vector2(w, h)))
+			drop.add_child(_polygon(Vector2(w, h), block_col))
+			parent.add_child(drop)
+		"pillar":
+			var w: float = float(t.w)
+			var h: float = float(t.h)
+			var surface: float = float(t.get("y", FLOOR_TOP))
+			var rise := StaticBody2D.new()
+			rise.set_script(BLOCK_SCRIPT)
+			rise.position = Vector2(float(t.x) + w * 0.5, surface + h * 0.5 + 40.0)
+			rise.z_index = -1
+			rise.collision_layer = 1
+			rise.collision_mask = 0
+			rise.set("trigger_x", float(t.trigger))
+			rise.set("drop_distance", -(h + 40.0))
+			rise.add_child(_shape(Vector2(w, h)))
+			rise.add_child(_polygon(Vector2(w, h), block_col))
+			parent.add_child(rise)
+		"spikes_up":
+			var w: float = float(t.w)
+			var surface: float = float(t.get("y", FLOOR_TOP))
+			var area := Area2D.new()
+			area.set_script(SPIKES_SCRIPT)
+			area.position = Vector2(float(t.x) + w * 0.5, surface + 40.0)
+			area.z_index = -1
+			area.collision_layer = 0
+			area.collision_mask = 1
+			area.set("trigger_x", float(t.trigger))
+			area.set("rise_distance", 40.0)
+			var cs := _shape(Vector2(w, 36.0))
+			cs.position = Vector2(0, -18)
+			area.add_child(cs)
+			var poly := Polygon2D.new()
+			poly.polygon = _spike_points(w)
+			poly.color = spike_col
+			area.add_child(poly)
+			parent.add_child(area)
+
+
+static func _add_kill_zone(parent: Node) -> void:
+	if parent.has_meta("skip_default_kill_zone") and bool(parent.get_meta("skip_default_kill_zone")):
+		return
+	var area := Area2D.new()
+	area.set_script(HAZARD_SCRIPT)
+	area.position = Vector2(640, 830)
+	area.collision_layer = 0
+	area.collision_mask = 1
+	area.add_child(_shape(Vector2(1400, 200)))
+	parent.add_child(area)
+
+
+static func _make_door(parent: Node, pos: Vector2, tint: Color = Color.WHITE, door_script: Script = DOOR_SCRIPT, _floor_top: float = FLOOR_TOP) -> Area2D:
+	var door: Area2D = Area2D.new()
+	door.name = "Door"
+	door.set_script(door_script)
+	door.position = pos
+	door.collision_layer = 0
+	door.collision_mask = 1
+	if door_script == CUSTOM_DOOR_SCRIPT:
+		parent.add_child(door)
+		return door
+	var tex: Texture2D = COZY_DOOR_TEXTURE
+	var target_height: float = 144.0
+	var door_size: Vector2 = Vector2(108.0, target_height)
+	var door_center_y: float = -target_height * 0.5
+	if tex != null:
+		var sprite: Sprite2D = Sprite2D.new()
+		sprite.texture = tex
+		sprite.centered = true
+		sprite.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		sprite.flip_h = false
+		sprite.flip_v = false
+		var scale_x: float = 108.0 / float(tex.get_width())
+		var scale_y: float = target_height / float(tex.get_height())
+		sprite.scale = Vector2(scale_x, scale_y)
+		sprite.position.y = door_center_y
+		door.add_child(sprite)
+	else:
+		door_size = Vector2(38.0, target_height)
+		var fallback: Polygon2D = _polygon(door_size, DOOR_COLOR)
+		fallback.color = tint
+		fallback.position.y = door_center_y
+		door.add_child(fallback)
+	var default_hitbox: CollisionShape2D = _shape(door_size)
+	default_hitbox.position.y = door_center_y
+	door.add_child(default_hitbox)
+	parent.add_child(door)
+	return door
+
+
+static func _shape(size: Vector2) -> CollisionShape2D:
+	var cs := CollisionShape2D.new()
+	var rect := RectangleShape2D.new()
+	rect.size = size
+	cs.shape = rect
+	return cs
+
+
+static func _polygon(size: Vector2, color: Color) -> Polygon2D:
+	var poly := Polygon2D.new()
+	poly.polygon = _rect_points(size)
+	poly.color = color
+	return poly
+
+
+static func _rect_points(size: Vector2) -> PackedVector2Array:
+	var hx := size.x * 0.5
+	var hy := size.y * 0.5
+	return PackedVector2Array([Vector2(-hx, -hy), Vector2(hx, -hy), Vector2(hx, hy), Vector2(-hx, hy)])
+
+
+static func _spike_points(w: float) -> PackedVector2Array:
+	var n: int = max(1, int(w / 20.0))
+	var seg: float = w / float(2 * n)
+	var pts := PackedVector2Array()
+	for k in range(2 * n + 1):
+		var y: float = -40.0 if k % 2 == 1 else 0.0
+		pts.append(Vector2(-w * 0.5 + seg * float(k), y))
+	return pts

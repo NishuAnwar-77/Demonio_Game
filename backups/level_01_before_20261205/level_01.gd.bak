@@ -1,0 +1,18 @@
+class_name DemonioLevel01
+extends Node2D
+## Level 1's authoritative layout and trap configuration.
+
+static func level_data() -> Dictionary:
+	return {
+		"name": "Warm Up",
+		"spawn": Vector2(110, 520),
+		"door": Vector2(1180, 550),
+		"floors": [Rect2(0, 600, 300, 120), Rect2(390, 600, 300, 120), Rect2(690, 600, 590, 120)],
+		"traps": [
+			{"type": "collapse", "rect": Rect2(300, 600, 90, 120), "trigger": 270},
+			{"type": "spikes_up", "x": 480, "w": 60, "trigger": 450},
+		],
+	}
+
+func build_level(data: Dictionary) -> Dictionary:
+	return LevelBuilder.build(data, self, 0)
